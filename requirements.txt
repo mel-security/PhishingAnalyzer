@@ -1,0 +1,7 @@
+# phish_analyzer - dependencies
+#
+# The analyzer uses only Python standard library modules by default.
+# No external packages are required.
+#
+# Optional (uncomment if you want better TLD handling):
+# tldextract>=5.0
