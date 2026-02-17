@@ -1,0 +1,39 @@
+[Unit]
+Description=PhishingAnalyzer - Email Phishing Analysis Service
+Documentation=https://github.com/your-org/PhishingAnalyzer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=phishanalyzer
+Group=phishanalyzer
+WorkingDirectory=/opt/phish-analyzer
+
+ExecStart=/opt/phish-analyzer/venv/bin/python -m phish_analyzer serve \
+    --config /opt/phish-analyzer/config/settings.yaml \
+    --weights /opt/phish-analyzer/config/scoring_weights.yaml
+
+Restart=on-failure
+RestartSec=10
+StartLimitBurst=5
+StartLimitIntervalSec=60
+
+# Security hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/log/phish-analyzer /var/lib/phish-analyzer
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+# Environment (secrets loaded from file)
+EnvironmentFile=-/opt/phish-analyzer/config/env
+
+# Limits
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

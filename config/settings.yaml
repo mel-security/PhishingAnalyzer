@@ -1,0 +1,119 @@
+# =============================================================================
+# PhishingAnalyzer - Main Settings
+# =============================================================================
+# Secrets: use ${ENV_VAR} syntax to load from environment variables.
+# Example: client_secret: "${AZURE_CLIENT_SECRET}"
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Azure AD / Microsoft Graph API
+# ---------------------------------------------------------------------------
+azure:
+  tenant_id: "${AZURE_TENANT_ID}"
+  client_id: "${AZURE_CLIENT_ID}"
+  client_secret: "${AZURE_CLIENT_SECRET}"
+
+  # Authentication mode:
+  #   "client_credentials" - App-only (requires Mail.Read + Mail.Send application permissions)
+  #   "ropc"               - Delegated (Resource Owner Password Credentials)
+  #                          Requires Mail.Read + Mail.Send delegated permissions
+  #                          + username/password below
+  auth_mode: "client_credentials"
+
+  # Only for auth_mode=ropc (delegated permissions)
+  username: "${AZURE_MAILBOX_USER}"       # e.g. phishing-reports@company.com
+  password: "${AZURE_MAILBOX_PASSWORD}"
+
+# ---------------------------------------------------------------------------
+# Monitored mailbox
+# ---------------------------------------------------------------------------
+mailbox:
+  # The mailbox receiving phishing reports from the O365 Report button
+  address: "phishing-reports@company.com"
+  folder: "Inbox"
+  poll_interval_seconds: 30
+  mark_read_after_processing: true
+  # Maximum emails to process per polling cycle
+  batch_size: 10
+
+# ---------------------------------------------------------------------------
+# CAPEv2 Sandbox
+# ---------------------------------------------------------------------------
+sandbox:
+  enabled: true
+  cape_url: "http://localhost:8000"
+  api_token: "${CAPE_API_TOKEN}"
+  # Max wait time for sandbox analysis to complete (seconds)
+  timeout_seconds: 300
+  poll_interval_seconds: 15
+  # Submit these attachment extensions to the sandbox
+  submit_extensions:
+    - ".exe"
+    - ".dll"
+    - ".scr"
+    - ".doc"
+    - ".docx"
+    - ".docm"
+    - ".xls"
+    - ".xlsx"
+    - ".xlsm"
+    - ".ppt"
+    - ".pptx"
+    - ".pptm"
+    - ".pdf"
+    - ".js"
+    - ".vbs"
+    - ".bat"
+    - ".cmd"
+    - ".ps1"
+    - ".hta"
+    - ".html"
+    - ".lnk"
+    - ".zip"
+    - ".rar"
+    - ".7z"
+    - ".iso"
+  # Max file size to submit (bytes) - 50 MB
+  max_file_size: 52428800
+
+# ---------------------------------------------------------------------------
+# Notification
+# ---------------------------------------------------------------------------
+notification:
+  enabled: true
+  # Send results from this address (must match a mailbox the Azure app can send as)
+  send_from: "phishing-reports@company.com"
+  # Security team distribution list
+  notify_addresses:
+    - "security-team@company.com"
+  # Also reply to the person who reported the phishing
+  reply_to_reporter: true
+  # Only notify security team when score exceeds this threshold
+  notify_threshold: 0
+
+# ---------------------------------------------------------------------------
+# n8n (optional webhook orchestration)
+# ---------------------------------------------------------------------------
+n8n:
+  enabled: false
+  webhook_url: "http://localhost:5678/webhook/phishing-report"
+  # If enabled, results are POSTed to this webhook instead of/in addition to email
+
+# ---------------------------------------------------------------------------
+# Logging
+# ---------------------------------------------------------------------------
+logging:
+  level: "INFO"
+  file: "/var/log/phish-analyzer/phish-analyzer.log"
+  max_bytes: 10485760       # 10 MB
+  backup_count: 5
+
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+paths:
+  # Temporary directory for .eml extraction
+  work_dir: "/var/lib/phish-analyzer/work"
+  # Archive analysed emails
+  archive_dir: "/var/lib/phish-analyzer/archive"
+  scoring_weights: "/opt/phish-analyzer/config/scoring_weights.yaml"

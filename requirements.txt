@@ -1,7 +1,18 @@
-# phish_analyzer - dependencies
-#
-# The analyzer uses only Python standard library modules by default.
-# No external packages are required.
-#
-# Optional (uncomment if you want better TLD handling):
-# tldextract>=5.0
+# =============================================================================
+# PhishingAnalyzer - Python Dependencies
+# =============================================================================
+
+# Configuration (YAML parsing)
+PyYAML>=6.0
+
+# Microsoft Graph API authentication
+msal>=1.28.0
+
+# HTTP client (Graph API, CAPEv2 API, n8n webhook)
+requests>=2.31.0
+
+# =============================================================================
+# Optional (uncomment if needed)
+# =============================================================================
+# tldextract>=5.0       # Better TLD/registrable-domain parsing
+# jinja2>=3.1           # Advanced email template rendering

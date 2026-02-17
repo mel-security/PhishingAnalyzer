@@ -1,10 +1,13 @@
-"""Utility helpers: domain extraction, safe decoding, URL parsing."""
+"""Utility helpers: domain extraction, safe decoding, URL parsing, temp file management."""
 
 from __future__ import annotations
 
 import logging
+import os
 import re
+import tempfile
 from email.utils import parseaddr
+from pathlib import Path
 from typing import Optional
 from urllib.parse import urlparse
 
@@ -60,7 +63,6 @@ def extract_urls(text: str) -> list[str]:
     if not text:
         return []
     urls = _URL_RE.findall(text)
-    # Strip trailing punctuation that is often not part of the URL
     cleaned: list[str] = []
     for u in urls:
         u = u.rstrip(".,;:!?')\"}>]")
@@ -79,10 +81,7 @@ def url_domain(url: str) -> str:
 
 
 def count_subdomains(hostname: str) -> int:
-    """Count the number of labels in *hostname* minus 2 (the registrable part).
-
-    E.g. 'a.b.c.example.com' -> 3 sub-domain labels.
-    """
+    """Count the number of labels in *hostname* minus 2 (the registrable part)."""
     if not hostname:
         return 0
     parts = hostname.rstrip(".").split(".")
@@ -112,5 +111,27 @@ def safe_decode(payload: bytes, charset: Optional[str] = None) -> str:
             return payload.decode(enc)
         except (UnicodeDecodeError, LookupError):
             continue
-    # latin-1 never fails, but as a last resort:
     return payload.decode("latin-1", errors="replace")
+
+
+# ---------------------------------------------------------------------------
+# File helpers
+# ---------------------------------------------------------------------------
+
+def ensure_directory(path: str | Path) -> Path:
+    """Create directory (and parents) if it does not exist. Returns Path."""
+    p = Path(path)
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def write_temp_file(data: bytes, suffix: str = ".eml", directory: str | Path | None = None) -> Path:
+    """Write *data* to a temporary file and return its Path.
+
+    Caller is responsible for deleting the file when done.
+    """
+    dir_str = str(directory) if directory else None
+    fd, path = tempfile.mkstemp(suffix=suffix, dir=dir_str)
+    os.write(fd, data)
+    os.close(fd)
+    return Path(path)

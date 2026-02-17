@@ -1,13 +1,18 @@
-"""Feature extraction: header checks, body analysis, attachment scoring."""
+"""Feature extraction: header checks, body analysis, attachment scoring.
+
+All point values are read from a weights dict (see config.py / scoring_weights.yaml).
+When *weights* is ``None``, built-in defaults from ``config.DEFAULT_WEIGHTS`` are used.
+"""
 
 from __future__ import annotations
 
 import logging
 import re
 from html.parser import HTMLParser
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
-from .parser import AttachmentInfo, ParsedEmail
+from .config import DEFAULT_WEIGHTS, w
+from .parser import ParsedEmail
 from .utils import (
     count_subdomains,
     domain_from_email,
@@ -19,10 +24,10 @@ from .utils import (
 
 logger = logging.getLogger(__name__)
 
+
 # ---------------------------------------------------------------------------
 # Data structures
 # ---------------------------------------------------------------------------
-
 
 class FeatureHit(NamedTuple):
     """Single scored indicator."""
@@ -32,15 +37,15 @@ class FeatureHit(NamedTuple):
 
 
 # ---------------------------------------------------------------------------
-# Configurable sets / lists
+# Configurable sets / lists (loaded from weights or defaults)
 # ---------------------------------------------------------------------------
 
-URL_SHORTENERS = frozenset({
+_DEFAULT_URL_SHORTENERS = frozenset({
     "bit.ly", "tinyurl.com", "t.co", "is.gd", "ow.ly", "cutt.ly",
     "goo.gl", "buff.ly", "rb.gy", "shorturl.at", "tiny.cc",
 })
 
-SUSPECT_TLDS = frozenset({
+_DEFAULT_SUSPECT_TLDS = frozenset({
     "xyz", "top", "buzz", "club", "work", "click", "loan", "gq",
     "ml", "cf", "ga", "tk", "cam", "rest", "icu", "surf",
 })
@@ -49,29 +54,20 @@ DANGEROUS_EXTENSIONS = frozenset({
     ".exe", ".scr", ".js", ".jse", ".vbs", ".vbe", ".bat", ".cmd",
     ".ps1", ".msi", ".dll", ".com", ".pif", ".wsf", ".wsh",
 })
-
 SHORTCUT_EXTENSIONS = frozenset({".lnk", ".url"})
-
 MACRO_OFFICE_EXTENSIONS = frozenset({".docm", ".xlsm", ".pptm", ".dotm", ".xltm", ".potm"})
-
 CLASSIC_OFFICE_EXTENSIONS = frozenset({".doc", ".xls", ".ppt", ".dot", ".xlt", ".pot"})
-
 ARCHIVE_EXTENSIONS = frozenset({".zip", ".rar", ".7z", ".iso", ".img", ".tar", ".gz", ".bz2"})
-
 HTML_EXTENSIONS = frozenset({".html", ".htm", ".shtml", ".hta"})
 
-PHISHING_KEYWORDS = [
-    r"\burgent\b", r"\bverify\b", r"\bsuspended\b", r"\baccount\b",
-    r"\bpassword\b", r"\bmot de passe\b", r"\bvérifier\b", r"\bpaiement\b",
-    r"\binvoice\b", r"\bfacture\b", r"\bcolis\b", r"\bdhl\b",
-    r"\bla poste\b", r"\bmicrosoft\b", r"\bgoogle\b", r"\bsécurité\b",
-    r"\bconfirmer\b", r"\bcliquez ici\b", r"\bclick here\b",
-    r"\bsign in\b", r"\blog in\b", r"\bconfirm your\b",
-    r"\bupdate your\b", r"\bexpired\b", r"\blocked\b",
-    r"\bunauthorized\b", r"\baction required\b",
+_DEFAULT_KEYWORDS = [
+    "urgent", "verify", "suspended", "account", "password",
+    "mot de passe", "vérifier", "paiement", "invoice", "facture",
+    "colis", "dhl", "la poste", "microsoft", "google",
+    "sécurité", "confirmer", "cliquez ici", "click here",
+    "sign in", "log in", "confirm your", "update your",
+    "expired", "locked", "unauthorized", "action required",
 ]
-
-_KEYWORD_PATTERNS = [re.compile(kw, re.IGNORECASE) for kw in PHISHING_KEYWORDS]
 
 GENERIC_SALUTATIONS = [
     re.compile(r"\bdear\s+customer\b", re.IGNORECASE),
@@ -84,96 +80,84 @@ GENERIC_SALUTATIONS = [
 ]
 
 
+def _get_sets(weights: dict[str, Any]) -> tuple[frozenset[str], frozenset[str], list[re.Pattern]]:
+    """Build URL-shortener set, suspect-TLD set, and keyword patterns from weights."""
+    shorteners = frozenset(weights.get("url_shorteners", _DEFAULT_URL_SHORTENERS))
+    tlds = frozenset(weights.get("suspect_tlds", _DEFAULT_SUSPECT_TLDS))
+
+    kw_list = weights.get("phishing_keywords", _DEFAULT_KEYWORDS)
+    patterns = [re.compile(rf"\b{re.escape(kw)}\b", re.IGNORECASE) for kw in kw_list]
+
+    return shorteners, tlds, patterns
+
+
 # ---------------------------------------------------------------------------
 # Header features
 # ---------------------------------------------------------------------------
 
-def check_authentication_results(parsed: ParsedEmail) -> list[FeatureHit]:
-    """Inspect Authentication-Results and ARC-Authentication-Results headers."""
+def check_authentication_results(parsed: ParsedEmail, weights: dict[str, Any]) -> list[FeatureHit]:
     hits: list[FeatureHit] = []
     all_results = " ".join(parsed.authentication_results + parsed.arc_authentication_results).lower()
 
     if not all_results.strip():
-        hits.append(FeatureHit("auth_results_missing", 5, "No Authentication-Results header present"))
+        hits.append(FeatureHit("auth_results_missing", w(weights, "authentication", "auth_results_missing"),
+                               "No Authentication-Results header present"))
         return hits
 
-    # SPF
     if re.search(r"\bspf\s*=\s*(fail|softfail|neutral)", all_results):
-        hits.append(FeatureHit("spf_fail", 15, "SPF check failed or softfailed"))
+        hits.append(FeatureHit("spf_fail", w(weights, "authentication", "spf_fail"), "SPF check failed or softfailed"))
     elif re.search(r"\bspf\s*=\s*pass", all_results):
-        hits.append(FeatureHit("spf_pass", -5, "SPF passed"))
+        hits.append(FeatureHit("spf_pass", w(weights, "authentication", "spf_pass"), "SPF passed"))
 
-    # DKIM
     if re.search(r"\bdkim\s*=\s*fail", all_results):
-        hits.append(FeatureHit("dkim_fail", 15, "DKIM signature verification failed"))
+        hits.append(FeatureHit("dkim_fail", w(weights, "authentication", "dkim_fail"), "DKIM signature verification failed"))
     elif re.search(r"\bdkim\s*=\s*pass", all_results):
-        hits.append(FeatureHit("dkim_pass", -5, "DKIM passed"))
+        hits.append(FeatureHit("dkim_pass", w(weights, "authentication", "dkim_pass"), "DKIM passed"))
 
-    # DMARC
     if re.search(r"\bdmarc\s*=\s*fail", all_results):
-        hits.append(FeatureHit("dmarc_fail", 20, "DMARC policy check failed"))
+        hits.append(FeatureHit("dmarc_fail", w(weights, "authentication", "dmarc_fail"), "DMARC policy check failed"))
     elif re.search(r"\bdmarc\s*=\s*pass", all_results):
-        hits.append(FeatureHit("dmarc_pass", -5, "DMARC passed"))
+        hits.append(FeatureHit("dmarc_pass", w(weights, "authentication", "dmarc_pass"), "DMARC passed"))
 
     return hits
 
 
-def check_header_domain_mismatches(parsed: ParsedEmail) -> list[FeatureHit]:
-    """Check for domain mismatches between From, Return-Path, Reply-To, Message-ID."""
+def check_header_domain_mismatches(parsed: ParsedEmail, weights: dict[str, Any]) -> list[FeatureHit]:
     hits: list[FeatureHit] = []
     from_domain = registrable_domain(domain_from_email(parsed.from_))
-
     if not from_domain:
         return hits
 
-    # Return-Path
     rp_domain = registrable_domain(domain_from_email(parsed.return_path))
     if rp_domain and rp_domain != from_domain:
-        hits.append(FeatureHit(
-            "return_path_mismatch", 10,
-            f"Return-Path domain ({rp_domain}) differs from From domain ({from_domain})",
-        ))
+        hits.append(FeatureHit("return_path_mismatch", w(weights, "header_mismatch", "return_path_mismatch"),
+                               f"Return-Path domain ({rp_domain}) differs from From domain ({from_domain})"))
 
-    # Reply-To
     rt_domain = registrable_domain(domain_from_email(parsed.reply_to))
     if rt_domain and rt_domain != from_domain:
-        hits.append(FeatureHit(
-            "reply_to_mismatch", 10,
-            f"Reply-To domain ({rt_domain}) differs from From domain ({from_domain})",
-        ))
+        hits.append(FeatureHit("reply_to_mismatch", w(weights, "header_mismatch", "reply_to_mismatch"),
+                               f"Reply-To domain ({rt_domain}) differs from From domain ({from_domain})"))
 
-    # Message-ID
     mid = parsed.message_id.strip("<>")
     mid_domain = registrable_domain(domain_from_email(mid)) if "@" in mid else ""
     if mid_domain and mid_domain != from_domain:
-        hits.append(FeatureHit(
-            "message_id_mismatch", 5,
-            f"Message-ID domain ({mid_domain}) differs from From domain ({from_domain})",
-        ))
-
+        hits.append(FeatureHit("message_id_mismatch", w(weights, "header_mismatch", "message_id_mismatch"),
+                               f"Message-ID domain ({mid_domain}) differs from From domain ({from_domain})"))
     return hits
 
 
-def check_header_anomalies(parsed: ParsedEmail) -> list[FeatureHit]:
-    """Flag missing or anomalous headers."""
+def check_header_anomalies(parsed: ParsedEmail, weights: dict[str, Any]) -> list[FeatureHit]:
     hits: list[FeatureHit] = []
-
     if not parsed.date:
-        hits.append(FeatureHit("no_date", 5, "Date header is missing"))
-
+        hits.append(FeatureHit("no_date", w(weights, "header_anomalies", "no_date"), "Date header is missing"))
     if not parsed.subject.strip():
-        hits.append(FeatureHit("empty_subject", 3, "Subject is empty"))
-
+        hits.append(FeatureHit("empty_subject", w(weights, "header_anomalies", "empty_subject"), "Subject is empty"))
     if not parsed.user_agent and not parsed.x_mailer:
-        hits.append(FeatureHit("no_mailer", 1, "No User-Agent or X-Mailer header (weak signal)"))
-
-    received_count = len(parsed.received)
-    if received_count <= 1:
-        hits.append(FeatureHit(
-            "short_received_chain", 5,
-            f"Very short Received chain ({received_count} hop(s))",
-        ))
-
+        hits.append(FeatureHit("no_mailer", w(weights, "header_anomalies", "no_mailer"),
+                               "No User-Agent or X-Mailer header (weak signal)"))
+    if len(parsed.received) <= 1:
+        hits.append(FeatureHit("short_received_chain", w(weights, "header_anomalies", "short_received_chain"),
+                               f"Very short Received chain ({len(parsed.received)} hop(s))"))
     return hits
 
 
@@ -181,54 +165,51 @@ def check_header_anomalies(parsed: ParsedEmail) -> list[FeatureHit]:
 # Body / URL features
 # ---------------------------------------------------------------------------
 
-def check_urls(parsed: ParsedEmail) -> list[FeatureHit]:
-    """Analyse URLs extracted from body (plain + HTML)."""
+def check_urls(parsed: ParsedEmail, weights: dict[str, Any]) -> list[FeatureHit]:
     hits: list[FeatureHit] = []
+    shorteners, suspect_tlds, _ = _get_sets(weights)
     all_text = (parsed.body_plain or "") + "\n" + (parsed.body_html or "")
     urls = extract_urls(all_text)
-    unique_urls = list(dict.fromkeys(urls))  # deduplicate, preserve order
+    unique_urls = list(dict.fromkeys(urls))
 
     if len(unique_urls) >= 10:
-        hits.append(FeatureHit("many_urls", 10, f"Email contains {len(unique_urls)} unique URLs"))
+        hits.append(FeatureHit("many_urls", w(weights, "urls", "many_urls"),
+                               f"Email contains {len(unique_urls)} unique URLs"))
     elif len(unique_urls) >= 5:
-        hits.append(FeatureHit("several_urls", 5, f"Email contains {len(unique_urls)} unique URLs"))
+        hits.append(FeatureHit("several_urls", w(weights, "urls", "several_urls"),
+                               f"Email contains {len(unique_urls)} unique URLs"))
 
-    ip_seen = False
-    punycode_seen = False
-    at_seen = False
-    shortener_seen = False
-    subdomain_seen = False
-    suspect_tld_seen = False
+    ip_seen = punycode_seen = at_seen = shortener_seen = subdomain_seen = tld_seen = False
 
     for u in unique_urls:
         host = url_domain(u)
         if not host:
             continue
-
         if not ip_seen and is_ip_address(host):
-            hits.append(FeatureHit("url_ip_host", 12, f"URL uses IP address as host: {host}"))
+            hits.append(FeatureHit("url_ip_host", w(weights, "urls", "url_ip_host"),
+                                   f"URL uses IP address as host: {host}"))
             ip_seen = True
-
         if not punycode_seen and "xn--" in host:
-            hits.append(FeatureHit("url_punycode", 10, f"URL contains punycode domain: {host}"))
+            hits.append(FeatureHit("url_punycode", w(weights, "urls", "url_punycode"),
+                                   f"URL contains punycode domain: {host}"))
             punycode_seen = True
-
         if not at_seen and "@" in u.split("//", 1)[-1]:
-            hits.append(FeatureHit("url_at_sign", 8, f"URL contains '@' sign: {u[:80]}"))
+            hits.append(FeatureHit("url_at_sign", w(weights, "urls", "url_at_sign"),
+                                   f"URL contains '@' sign: {u[:80]}"))
             at_seen = True
-
-        if not shortener_seen and host in URL_SHORTENERS:
-            hits.append(FeatureHit("url_shortener", 8, f"URL uses known shortener: {host}"))
+        if not shortener_seen and host in shorteners:
+            hits.append(FeatureHit("url_shortener", w(weights, "urls", "url_shortener"),
+                                   f"URL uses known shortener: {host}"))
             shortener_seen = True
-
         if not subdomain_seen and count_subdomains(host) >= 4:
-            hits.append(FeatureHit("url_many_subdomains", 6, f"URL has many subdomains: {host}"))
+            hits.append(FeatureHit("url_many_subdomains", w(weights, "urls", "url_many_subdomains"),
+                                   f"URL has many subdomains: {host}"))
             subdomain_seen = True
-
         tld = host.rsplit(".", 1)[-1] if "." in host else ""
-        if not suspect_tld_seen and tld in SUSPECT_TLDS:
-            hits.append(FeatureHit("url_suspect_tld", 4, f"URL has suspect TLD: .{tld}"))
-            suspect_tld_seen = True
+        if not tld_seen and tld in suspect_tlds:
+            hits.append(FeatureHit("url_suspect_tld", w(weights, "urls", "url_suspect_tld"),
+                                   f"URL has suspect TLD: .{tld}"))
+            tld_seen = True
 
     return hits
 
@@ -238,7 +219,7 @@ class _LinkParser(HTMLParser):
 
     def __init__(self) -> None:
         super().__init__()
-        self.links: list[tuple[str, str]] = []  # (href, display_text)
+        self.links: list[tuple[str, str]] = []
         self._current_href: str | None = None
         self._current_text: list[str] = []
         self.has_form = False
@@ -269,8 +250,7 @@ class _LinkParser(HTMLParser):
             self._current_text = []
 
 
-def check_html_content(parsed: ParsedEmail) -> list[FeatureHit]:
-    """Inspect HTML body for forms, password fields, and misleading links."""
+def check_html_content(parsed: ParsedEmail, weights: dict[str, Any]) -> list[FeatureHit]:
     hits: list[FeatureHit] = []
     html = parsed.body_html
     if not html:
@@ -284,60 +264,57 @@ def check_html_content(parsed: ParsedEmail) -> list[FeatureHit]:
         return hits
 
     if lp.has_form or lp.has_password_input:
-        hits.append(FeatureHit(
-            "html_form_or_password", 15,
-            "HTML body contains a form or password/login input field",
-        ))
+        hits.append(FeatureHit("html_form_or_password", w(weights, "html", "html_form_or_password"),
+                               "HTML body contains a form or password/login input field"))
 
-    # Check for misleading link text
     _URL_LIKE = re.compile(r"^https?://", re.IGNORECASE)
     for href, display in lp.links:
         if not display or not href:
             continue
-        # Only flag if the display text itself looks like a URL
         if _URL_LIKE.match(display):
             href_domain = registrable_domain(url_domain(href))
             display_domain = registrable_domain(url_domain(display))
             if href_domain and display_domain and href_domain != display_domain:
-                hits.append(FeatureHit(
-                    "html_misleading_link", 10,
-                    f"Link text shows '{display_domain}' but href points to '{href_domain}'",
-                ))
-                break  # one hit is enough
-
+                hits.append(FeatureHit("html_misleading_link", w(weights, "html", "html_misleading_link"),
+                                       f"Link text shows '{display_domain}' but href points to '{href_domain}'"))
+                break
     return hits
 
 
-def check_phishing_keywords(parsed: ParsedEmail) -> list[FeatureHit]:
-    """Scan body for phishing-related keywords. Cumulative score capped at 10."""
+def check_phishing_keywords(parsed: ParsedEmail, weights: dict[str, Any]) -> list[FeatureHit]:
     hits: list[FeatureHit] = []
+    _, _, kw_patterns = _get_sets(weights)
     text = ((parsed.body_plain or "") + " " + (parsed.body_html or "") + " " + (parsed.subject or "")).lower()
+
+    per_match = w(weights, "keywords", "per_match") or 2
+    cap = w(weights, "keywords", "cap") or 10
     matched: list[str] = []
     total = 0
-    for pat in _KEYWORD_PATTERNS:
+
+    for pat in kw_patterns:
         if pat.search(text):
             matched.append(pat.pattern)
-            total += 2
-            if total >= 10:
+            total += per_match
+            if total >= cap:
                 break
 
     if matched:
-        capped = min(total, 10)
+        capped = min(total, cap)
         hits.append(FeatureHit(
             "phishing_keywords", capped,
             f"Phishing keywords detected ({len(matched)} matches, capped at {capped}pts): "
-            + ", ".join(m.strip("\\b") for m in matched[:5])
+            + ", ".join(m.strip("\\b").replace("\\b", "") for m in matched[:5])
             + ("..." if len(matched) > 5 else ""),
         ))
     return hits
 
 
-def check_generic_salutations(parsed: ParsedEmail) -> list[FeatureHit]:
-    """Detect generic greetings."""
+def check_generic_salutations(parsed: ParsedEmail, weights: dict[str, Any]) -> list[FeatureHit]:
     text = (parsed.body_plain or "") + " " + (parsed.body_html or "")
+    pts = w(weights, "salutations", "generic_salutation")
     for pat in GENERIC_SALUTATIONS:
         if pat.search(text):
-            return [FeatureHit("generic_salutation", 5, f"Generic salutation detected: {pat.pattern}")]
+            return [FeatureHit("generic_salutation", pts, f"Generic salutation detected: {pat.pattern}")]
     return []
 
 
@@ -346,7 +323,6 @@ def check_generic_salutations(parsed: ParsedEmail) -> list[FeatureHit]:
 # ---------------------------------------------------------------------------
 
 def _extension(filename: str | None) -> str:
-    """Return lowercased extension including the dot, or '' if none."""
     if not filename:
         return ""
     idx = filename.rfind(".")
@@ -354,7 +330,6 @@ def _extension(filename: str | None) -> str:
 
 
 def _has_double_extension(filename: str | None) -> bool:
-    """Return True if filename has a double extension like 'file.pdf.exe'."""
     if not filename:
         return False
     parts = filename.rsplit(".", 2)
@@ -362,7 +337,6 @@ def _has_double_extension(filename: str | None) -> bool:
 
 
 def _ext_from_content_type(ct: str) -> str:
-    """Rough mapping of content-type to expected extension family."""
     ct = ct.lower().split(";")[0].strip()
     mapping = {
         "application/pdf": ".pdf",
@@ -384,67 +358,45 @@ def _ext_from_content_type(ct: str) -> str:
     return mapping.get(ct, "")
 
 
-def check_attachments(parsed: ParsedEmail) -> list[FeatureHit]:
-    """Score attachments by type, extension, and consistency."""
+def check_attachments(parsed: ParsedEmail, weights: dict[str, Any]) -> list[FeatureHit]:
     hits: list[FeatureHit] = []
+    att_w = weights.get("attachments", {})
 
     for att in parsed.attachments:
         ext = _extension(att.filename)
         fname = att.filename or "(unnamed)"
 
         if ext in DANGEROUS_EXTENSIONS:
-            hits.append(FeatureHit(
-                "att_dangerous_ext", 25,
-                f"Dangerous executable/script attachment: {fname}",
-            ))
+            hits.append(FeatureHit("att_dangerous_ext", int(att_w.get("dangerous_ext", 25)),
+                                   f"Dangerous executable/script attachment: {fname}"))
         elif ext in SHORTCUT_EXTENSIONS:
-            hits.append(FeatureHit(
-                "att_shortcut", 20,
-                f"Shortcut file attachment: {fname}",
-            ))
+            hits.append(FeatureHit("att_shortcut", int(att_w.get("shortcut_ext", 20)),
+                                   f"Shortcut file attachment: {fname}"))
         elif ext in MACRO_OFFICE_EXTENSIONS:
-            hits.append(FeatureHit(
-                "att_macro_office", 15,
-                f"Macro-enabled Office attachment: {fname}",
-            ))
+            hits.append(FeatureHit("att_macro_office", int(att_w.get("macro_office", 15)),
+                                   f"Macro-enabled Office attachment: {fname}"))
         elif ext in ARCHIVE_EXTENSIONS:
-            hits.append(FeatureHit(
-                "att_archive", 10,
-                f"Archive attachment: {fname}",
-            ))
+            hits.append(FeatureHit("att_archive", int(att_w.get("archive", 10)),
+                                   f"Archive attachment: {fname}"))
         elif ext in HTML_EXTENSIONS:
-            hits.append(FeatureHit(
-                "att_html", 12,
-                f"HTML file attachment: {fname}",
-            ))
+            hits.append(FeatureHit("att_html", int(att_w.get("html_file", 12)),
+                                   f"HTML file attachment: {fname}"))
         elif ext in CLASSIC_OFFICE_EXTENSIONS:
-            hits.append(FeatureHit(
-                "att_classic_office", 8,
-                f"Classic Office format (may contain macros): {fname}",
-            ))
+            hits.append(FeatureHit("att_classic_office", int(att_w.get("classic_office", 8)),
+                                   f"Classic Office format (may contain macros): {fname}"))
         elif ext == ".pdf":
-            hits.append(FeatureHit(
-                "att_pdf", 3,
-                f"PDF attachment (weak signal): {fname}",
-            ))
+            hits.append(FeatureHit("att_pdf", int(att_w.get("pdf", 3)),
+                                   f"PDF attachment (weak signal): {fname}"))
 
-        # Double extension
         if _has_double_extension(att.filename):
-            hits.append(FeatureHit(
-                "att_double_ext", 15,
-                f"Double extension detected: {fname}",
-            ))
+            hits.append(FeatureHit("att_double_ext", int(att_w.get("double_extension", 15)),
+                                   f"Double extension detected: {fname}"))
 
-        # Content-type vs extension mismatch
         if ext and att.content_type:
             expected_ext = _ext_from_content_type(att.content_type)
             if expected_ext and ext != expected_ext:
-                # Only flag clear mismatches, not just different-but-compatible types
-                hits.append(FeatureHit(
-                    "att_ct_mismatch", 8,
-                    f"Content-Type ({att.content_type}) inconsistent with extension ({ext}): {fname}",
-                ))
-
+                hits.append(FeatureHit("att_ct_mismatch", int(att_w.get("content_type_mismatch", 8)),
+                                       f"Content-Type ({att.content_type}) inconsistent with extension ({ext}): {fname}"))
     return hits
 
 
@@ -452,15 +404,17 @@ def check_attachments(parsed: ParsedEmail) -> list[FeatureHit]:
 # Aggregate
 # ---------------------------------------------------------------------------
 
-def extract_all_features(parsed: ParsedEmail) -> list[FeatureHit]:
+def extract_all_features(parsed: ParsedEmail, weights: dict[str, Any] | None = None) -> list[FeatureHit]:
     """Run all feature extractors and return combined hit list."""
+    if weights is None:
+        weights = DEFAULT_WEIGHTS
     all_hits: list[FeatureHit] = []
-    all_hits.extend(check_authentication_results(parsed))
-    all_hits.extend(check_header_domain_mismatches(parsed))
-    all_hits.extend(check_header_anomalies(parsed))
-    all_hits.extend(check_urls(parsed))
-    all_hits.extend(check_html_content(parsed))
-    all_hits.extend(check_phishing_keywords(parsed))
-    all_hits.extend(check_generic_salutations(parsed))
-    all_hits.extend(check_attachments(parsed))
+    all_hits.extend(check_authentication_results(parsed, weights))
+    all_hits.extend(check_header_domain_mismatches(parsed, weights))
+    all_hits.extend(check_header_anomalies(parsed, weights))
+    all_hits.extend(check_urls(parsed, weights))
+    all_hits.extend(check_html_content(parsed, weights))
+    all_hits.extend(check_phishing_keywords(parsed, weights))
+    all_hits.extend(check_generic_salutations(parsed, weights))
+    all_hits.extend(check_attachments(parsed, weights))
     return all_hits

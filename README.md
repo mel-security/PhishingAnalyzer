@@ -1,130 +1,287 @@
-# phish_analyzer
+# PhishingAnalyzer
 
-Offline email phishing analysis tool for `.eml` files. Parses email headers, body content, and attachments to compute a phishing confidence score with detailed reasoning.
+Plateforme d'analyse anti-phishing pour emails au format `.eml`, avec integration Office 365 et sandbox CAPEv2.
 
-## Requirements
+## Architecture
 
+```
+                   ┌─────────────────────────┐
+                   │  Office 365 Mailbox      │
+                   │  (bouton Report Phishing)│
+                   └────────┬────────────────┘
+                            │ email + .eml en PJ
+                            ▼
+              ┌─────────────────────────────┐
+              │  PhishAnalyzer Service       │
+              │  (listener.py / Graph API)   │
+              └────────┬────────────────────┘
+                       │
+          ┌────────────┼────────────────┐
+          ▼            ▼                ▼
+    ┌──────────┐ ┌──────────┐   ┌────────────┐
+    │ parser.py│ │features.py│   │ sandbox.py │
+    │ (EML)    │ │ (scoring) │   │ (CAPEv2)   │
+    └────┬─────┘ └────┬─────┘   └─────┬──────┘
+         └────────────┼───────────────┘
+                      ▼
+              ┌──────────────┐
+              │  scoring.py  │
+              │  (0-100 + verdict)
+              └──────┬───────┘
+                     ▼
+         ┌───────────────────────┐
+         │  notifier.py          │
+         │  (email rapport +     │
+         │   webhook n8n)        │
+         └───────────────────────┘
+```
+
+## Prerequis
+
+- Ubuntu 24.04 LTS
 - Python 3.11+
-- No external dependencies (stdlib only)
+- Azure AD App Registration (permissions `Mail.Read` + `Mail.Send`)
 
-## Usage
+## Deploiement rapide
 
 ```bash
-# Basic analysis (JSON to stdout)
-python -m phish_analyzer path/to/email.eml
+# Sur le serveur Ubuntu 24.04
+git clone <repo-url> /opt/phish-analyzer-src
+cd /opt/phish-analyzer-src
 
-# Pretty-printed output
-python -m phish_analyzer path/to/email.eml --pretty
+# Deploiement complet
+sudo bash deploy.sh
 
-# Save JSON to file
-python -m phish_analyzer path/to/email.eml --json-out result.json --pretty
+# Avec CAPEv2 sandbox
+sudo bash deploy.sh --with-cape
 
-# Enable debug logging
-python -m phish_analyzer path/to/email.eml --debug
+# Avec n8n pour webhooks
+sudo bash deploy.sh --with-n8n
+
+# Sans sandbox
+sudo bash deploy.sh --no-sandbox
+```
+
+Le script `deploy.sh` :
+1. Installe Python 3.11+, pip, venv, dependances systeme
+2. Cree un utilisateur service `phishanalyzer`
+3. Deploie l'application dans `/opt/phish-analyzer`
+4. Cree l'environnement virtuel Python
+5. (Optionnel) Clone CAPEv2 / installe n8n via Docker
+6. Installe le service systemd + logrotate
+
+## Configuration
+
+### 1. Secrets Azure (obligatoire)
+
+```bash
+sudo nano /opt/phish-analyzer/config/env
+```
+
+```ini
+AZURE_TENANT_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+AZURE_CLIENT_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+AZURE_CLIENT_SECRET=your-client-secret
+CAPE_API_TOKEN=your-cape-token
+```
+
+### 2. Parametres generaux
+
+```bash
+sudo nano /opt/phish-analyzer/config/settings.yaml
+```
+
+Parametres principaux :
+- `azure.auth_mode` : `client_credentials` (app-only) ou `ropc` (delegue)
+- `mailbox.address` : adresse email surveillee
+- `mailbox.poll_interval_seconds` : frequence de polling (defaut: 30s)
+- `sandbox.enabled` : activer/desactiver CAPEv2
+- `notification.notify_addresses` : equipe securite
+- `notification.reply_to_reporter` : repondre au signalant
+
+### 3. Poids de scoring (ajustables)
+
+```bash
+sudo nano /opt/phish-analyzer/config/scoring_weights.yaml
+```
+
+Toutes les valeurs de points sont modifiables :
+
+```yaml
+authentication:
+  spf_fail: 15        # Augmenter pour durcir
+  dkim_fail: 15
+  dmarc_fail: 20
+
+thresholds:
+  likely_phishing: 60  # Score au-dessus = phishing probable
+  suspicious: 30       # Score entre 30-60 = suspect
+```
+
+## Utilisation
+
+### Mode service (production)
+
+```bash
+# Demarrer le service
+sudo systemctl enable --now phish-analyzer
+
+# Verifier le statut
+sudo systemctl status phish-analyzer
+
+# Logs en temps reel
+sudo journalctl -u phish-analyzer -f
+
+# Fichier de log
+tail -f /var/log/phish-analyzer/phish-analyzer.log
+```
+
+### Mode analyse offline (fichier unique)
+
+```bash
+# Analyse basique
+python -m phish_analyzer analyze email.eml
+
+# Sortie formatee
+python -m phish_analyzer analyze email.eml --pretty
+
+# Avec poids personnalises
+python -m phish_analyzer analyze email.eml --weights config/scoring_weights.yaml
+
+# Sauvegarder en fichier
+python -m phish_analyzer analyze email.eml --json-out result.json --pretty
+
+# Retrocompatibilite (sans sous-commande)
+python -m phish_analyzer email.eml --pretty
 ```
 
 ### Exit codes
 
-| Code | Meaning |
-|------|---------|
-| 0 | Success |
-| 2 | EML parse error |
-| 3 | File not found / invalid path |
+| Code | Signification |
+|------|---------------|
+| 0 | Succes |
+| 2 | Erreur de parsing EML |
+| 3 | Fichier introuvable |
 
-## Output JSON format
+## Format JSON de sortie
 
 ```json
 {
-  "phishing_confidence": 72,
+  "phishing_confidence": 78,
   "verdict": "likely_phishing",
   "reasons": [
-    {
-      "feature": "dmarc_fail",
-      "points": 20,
-      "reason": "DMARC policy check failed"
-    },
-    {
-      "feature": "html_form_or_password",
-      "points": 15,
-      "reason": "HTML body contains a form or password/login input field"
-    }
+    {"feature": "dmarc_fail", "points": 20, "reason": "DMARC policy check failed"},
+    {"feature": "spf_fail", "points": 15, "reason": "SPF check failed or softfailed"},
+    {"feature": "html_form_or_password", "points": 15, "reason": "HTML body contains a form or password/login input field"},
+    {"feature": "return_path_mismatch", "points": 10, "reason": "Return-Path domain (evil.com) differs from From domain (bank.com)"}
   ],
   "breakdown": {
     "dmarc_fail": 20,
     "spf_fail": 15,
-    "dkim_fail": 15,
     "html_form_or_password": 15,
     "return_path_mismatch": 10,
-    "reply_to_mismatch": 10,
     "phishing_keywords": 10,
-    "url_shortener": 8,
-    "generic_salutation": 5
+    "url_shortener": 8
   },
   "extracted": {
     "from": "security@fake-bank.com",
     "return_path": "<bounce@evil.com>",
     "reply_to": "steal@phish.top",
     "subject": "URGENT: Verify your account",
-    "date": "Mon, 15 Jan 2024 10:00:00 +0000",
-    "message_id": "<abc@fake-bank.com>",
     "from_domain": "fake-bank.com",
     "domains_in_urls": ["bit.ly", "evil.com"],
     "urls": ["https://bit.ly/abc123"],
     "attachment_types": [],
     "auth_results": ["spf=fail dkim=fail dmarc=fail"],
     "received_hops": 1
+  },
+  "sandbox_results": [
+    {"task_id": 42, "level": "malicious", "score": 8.5, "signatures": ["trojan_generic"]}
+  ],
+  "report_metadata": {
+    "reporter": "user@company.com",
+    "reported_subject": "Fwd: URGENT verify",
+    "received_at": "2024-01-15T10:30:00Z",
+    "analyzed_at": "2024-01-15T10:30:45Z"
   }
 }
 ```
 
-## Verdict thresholds
+## Configuration Azure AD
 
-| Score | Verdict |
-|-------|---------|
-| > 60 | `likely_phishing` |
-| 30 - 60 | `suspicious` |
-| < 30 | `likely_legit` |
+### Enregistrement de l'application
 
-## Adjusting scoring
+1. Azure Portal > Azure Active Directory > App Registrations > New Registration
+2. Nom : `PhishAnalyzer`
+3. Type de compte : Single tenant
+4. API Permissions :
+   - **Application** (mode `client_credentials`, recommande pour un daemon) :
+     - `Mail.Read` — lire les emails de la boite dediee
+     - `Mail.Send` — envoyer les rapports
+   - **Deleguee** (mode `ropc`, si application permissions non disponibles) :
+     - `Mail.Read`
+     - `Mail.Send`
+5. Admin consent : accorder le consentement admin
+6. Certificates & Secrets : creer un client secret
 
-All scoring weights are defined as constants in `phish_analyzer/features.py` (per-feature point values) and `phish_analyzer/scoring.py` (verdict thresholds). To tune the analyzer:
+### Bouton Report Phishing O365
 
-1. **Feature weights**: Modify the point values in each `FeatureHit(...)` call in `features.py`. For example, to make SPF failure more impactful, change `15` to `20` in `check_authentication_results`.
+1. Microsoft 365 Admin > Security > Threat Management > Policy > User reported settings
+2. Configurer la boite mail de destination (ex: `phishing-reports@company.com`)
+3. Les emails signales arrivent avec l'email original en piece jointe `.eml`
 
-2. **Verdict thresholds**: Adjust `THRESHOLD_LIKELY_PHISHING` and `THRESHOLD_SUSPICIOUS` in `scoring.py`.
+## CAPEv2 Sandbox
 
-3. **Keyword list**: Add or remove patterns in the `PHISHING_KEYWORDS` list in `features.py`.
+Quand active (`sandbox.enabled: true`), les pieces jointes de l'email analyse sont soumises a CAPEv2 :
 
-4. **URL shorteners / suspect TLDs**: Edit `URL_SHORTENERS` and `SUSPECT_TLDS` sets in `features.py`.
+- Seules les extensions configurees dans `sandbox.submit_extensions` sont soumises
+- Taille max : `sandbox.max_file_size` (defaut 50 MB)
+- Timeout : `sandbox.timeout_seconds` (defaut 300s)
+- Le verdict sandbox (malicious/suspicious/clean) ajoute des points au score
 
-5. **Dangerous extensions**: Edit `DANGEROUS_EXTENSIONS` and related sets in `features.py`.
+## Securite
 
-## Security notes
+- **Aucune execution de piece jointe** : seules les metadonnees sont inspectees (sauf soumission sandbox)
+- **Sandbox isolee** : CAPEv2 execute les fichiers dans une VM isolee
+- **Secrets dans variables d'environnement** : jamais en dur dans le code
+- **Hardening systemd** : NoNewPrivileges, ProtectSystem=strict, PrivateTmp
+- **Limites** : body cap a 1 MB, max 20 pieces jointes, pas de decompression recursive
+- **Rotation des logs** : logrotate configure automatiquement
 
-- **No attachment execution**: Attachments are never opened, executed, or decompressed. Only metadata (filename, content-type, size) is inspected.
-- **No network calls**: The analyzer runs fully offline by default. No DNS, WHOIS, or API calls are made.
-- **Size limits**: Body content is capped at 1 MB per part. Maximum 20 attachments are processed.
-- **No secrets**: No API keys or credentials are required or stored.
-
-## Running tests
+## Tests
 
 ```bash
 python -m pytest tests/ -v
 ```
 
-## Project structure
+## Structure du projet
 
 ```
-phish_analyzer/
-  __init__.py        # Package metadata
-  __main__.py        # CLI entrypoint
-  parser.py          # EML parsing (headers, body, attachments)
-  features.py        # Feature extraction and per-indicator scoring
-  scoring.py         # Score aggregation, verdict, JSON output
-  utils.py           # Domain parsing, URL helpers, safe decode
-tests/
-  test_scoring.py         # Unit tests for scoring and features
-  test_parser_smoke.py    # Smoke tests with synthetic EML files
-requirements.txt          # Dependencies (none required)
-README.md                 # This file
+PhishingAnalyzer/
+├── deploy.sh                        # Script deploiement Ubuntu 24.04
+├── config/
+│   ├── settings.yaml                # Configuration principale
+│   └── scoring_weights.yaml         # Poids de scoring (ajustables)
+├── phish_analyzer/
+│   ├── __init__.py                  # Metadata package
+│   ├── __main__.py                  # CLI (analyze / serve)
+│   ├── config.py                    # Chargement config + substitution env vars
+│   ├── parser.py                    # Parsing EML (headers, body, PJ)
+│   ├── features.py                  # Extraction indicateurs + scoring par feature
+│   ├── scoring.py                   # Agregation score + verdict + JSON
+│   ├── utils.py                     # Helpers (domaines, URLs, decodage)
+│   ├── graph_client.py              # Client Microsoft Graph API (MSAL)
+│   ├── sandbox.py                   # Integration CAPEv2 (soumission + polling)
+│   ├── listener.py                  # Polling boite mail O365
+│   ├── notifier.py                  # Envoi rapport email + webhook n8n
+│   └── orchestrator.py              # Boucle principale du service
+├── templates/
+│   └── report_email.html            # Template HTML rapport d'analyse
+├── systemd/
+│   └── phish-analyzer.service       # Unite systemd
+├── tests/
+│   ├── test_scoring.py              # Tests scoring + features + config + sandbox
+│   └── test_parser_smoke.py         # Tests parsing EML + end-to-end
+├── requirements.txt                 # Dependances Python
+└── README.md                        # Ce fichier
 ```

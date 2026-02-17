@@ -1,0 +1,162 @@
+# =============================================================================
+# PhishingAnalyzer - Scoring Weights Configuration
+# =============================================================================
+# Adjust point values to tune phishing detection sensitivity.
+# Positive values = suspicious indicator.  Negative values = legitimacy bonus.
+# The final score is clamped to 0-100.
+# =============================================================================
+
+# ---------------------------------------------------------------------------
+# Verdict thresholds
+# ---------------------------------------------------------------------------
+thresholds:
+  likely_phishing: 60      # score > this => likely_phishing
+  suspicious: 30           # score >= this => suspicious  (< phishing threshold)
+  # Below suspicious threshold => likely_legit
+
+# ---------------------------------------------------------------------------
+# Authentication-Results / ARC-Authentication-Results
+# ---------------------------------------------------------------------------
+authentication:
+  spf_fail: 15
+  spf_pass: -5
+  dkim_fail: 15
+  dkim_pass: -5
+  dmarc_fail: 20
+  dmarc_pass: -5
+  auth_results_missing: 5
+
+# ---------------------------------------------------------------------------
+# Header domain mismatches
+# ---------------------------------------------------------------------------
+header_mismatch:
+  return_path_mismatch: 10
+  reply_to_mismatch: 10
+  message_id_mismatch: 5
+
+# ---------------------------------------------------------------------------
+# Header anomalies
+# ---------------------------------------------------------------------------
+header_anomalies:
+  no_date: 5
+  empty_subject: 3
+  no_mailer: 1
+  short_received_chain: 5     # 0-1 Received hops
+
+# ---------------------------------------------------------------------------
+# URL indicators
+# ---------------------------------------------------------------------------
+urls:
+  many_urls: 10               # >= 10 unique URLs
+  several_urls: 5             # >= 5 unique URLs
+  url_ip_host: 12
+  url_punycode: 10
+  url_at_sign: 8
+  url_shortener: 8
+  url_many_subdomains: 6      # >= 4 sub-domain labels
+  url_suspect_tld: 4
+
+# ---------------------------------------------------------------------------
+# HTML body analysis
+# ---------------------------------------------------------------------------
+html:
+  html_form_or_password: 15
+  html_misleading_link: 10
+
+# ---------------------------------------------------------------------------
+# Phishing keywords (body + subject)
+# ---------------------------------------------------------------------------
+keywords:
+  per_match: 2                # points per keyword hit
+  cap: 10                     # maximum cumulative keyword score
+
+# ---------------------------------------------------------------------------
+# Generic salutations
+# ---------------------------------------------------------------------------
+salutations:
+  generic_salutation: 5
+
+# ---------------------------------------------------------------------------
+# Attachment scoring (by type / extension)
+# ---------------------------------------------------------------------------
+attachments:
+  dangerous_ext: 25           # .exe .scr .js .vbs .bat .cmd .ps1 .msi .dll …
+  shortcut_ext: 20            # .lnk .url
+  macro_office: 15            # .docm .xlsm .pptm …
+  archive: 10                 # .zip .rar .7z .iso .img …
+  html_file: 12               # .html .htm .hta
+  classic_office: 8           # .doc .xls .ppt (legacy macros possible)
+  pdf: 3                      # weak signal
+  double_extension: 15        # e.g. invoice.pdf.exe
+  content_type_mismatch: 8    # declared MIME != extension
+
+# ---------------------------------------------------------------------------
+# CAPEv2 sandbox verdicts (applied when sandbox is enabled)
+# ---------------------------------------------------------------------------
+sandbox:
+  malicious: 30
+  suspicious: 15
+  clean: -5
+
+# ---------------------------------------------------------------------------
+# Configurable lists
+# ---------------------------------------------------------------------------
+url_shorteners:
+  - bit.ly
+  - tinyurl.com
+  - t.co
+  - is.gd
+  - ow.ly
+  - cutt.ly
+  - goo.gl
+  - buff.ly
+  - rb.gy
+  - shorturl.at
+  - tiny.cc
+
+suspect_tlds:
+  - xyz
+  - top
+  - buzz
+  - club
+  - work
+  - click
+  - loan
+  - gq
+  - ml
+  - cf
+  - ga
+  - tk
+  - cam
+  - rest
+  - icu
+  - surf
+
+phishing_keywords:
+  - "urgent"
+  - "verify"
+  - "suspended"
+  - "account"
+  - "password"
+  - "mot de passe"
+  - "vérifier"
+  - "paiement"
+  - "invoice"
+  - "facture"
+  - "colis"
+  - "dhl"
+  - "la poste"
+  - "microsoft"
+  - "google"
+  - "sécurité"
+  - "confirmer"
+  - "cliquez ici"
+  - "click here"
+  - "sign in"
+  - "log in"
+  - "confirm your"
+  - "update your"
+  - "expired"
+  - "locked"
+  - "unauthorized"
+  - "action required"
